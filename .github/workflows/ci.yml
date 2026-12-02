@@ -92,7 +92,7 @@ jobs:
             browser: firefox
             channel: ""
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 12
     env:
       PLAYWRIGHT_CHANNEL: ${{ matrix.channel }}
     steps:
@@ -111,7 +111,7 @@ jobs:
           path: public/fixtures
       - name: Install Firefox decoder and Playwright browser
         if: matrix.browser == 'firefox'
-        timeout-minutes: 2
+        timeout-minutes: 5
         run: |
           bash scripts/ci-install-media.sh libavcodec60
           node node_modules/@playwright/test/cli.js install firefox

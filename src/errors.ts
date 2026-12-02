@@ -34,7 +34,22 @@ export function failure(
   };
 }
 
-export function classifyHlsError(data: ErrorData): PlaybackError {
+export function playbackDeadline(
+  engine: EngineKind | null,
+  phase: "startup" | "stall" | "recovery",
+): PlaybackError {
+  const message = {
+    startup: "Playback did not become ready before the startup deadline.",
+    stall: "Playback did not advance before the stall deadline.",
+    recovery: "Playback did not recover before the recovery deadline.",
+  }[phase];
+  return { ...failure("unknown", engine, true), message };
+}
+
+export function classifyHlsError(
+  data: ErrorData,
+  mediaError?: number,
+): PlaybackError {
   const status = data.response?.code;
   const http =
     typeof status === "number" &&
@@ -54,14 +69,26 @@ export function classifyHlsError(data: ErrorData): PlaybackError {
   if (http === 401 || http === 403) code = "authentication";
   else if (/incompatibleCodecs|bufferAddCodec/i.test(details))
     code = "unsupported";
-  else if (playlist) {
+  else if (
+    details === "bufferStalledError" ||
+    details === "bufferSeekOverHole" ||
+    details === "bufferNudgeOnStall"
+  ) {
+    return {
+      ...failure("unknown", "hls.js", Boolean(data.fatal), Boolean(data.fatal)),
+      message: "The playhead stalled or skipped a media buffer gap.",
+    };
+  } else if (playlist) {
     code = "manifest";
     retryable = /LoadError|LoadTimeOut/.test(details) && transient;
   } else if (segment) {
     code = "segment";
     retryable = /LoadError|LoadTimeOut/.test(details) && transient;
   } else if (data.type === "mediaError") {
-    code = "decode";
+    code =
+      mediaError === 3 || details === "bufferAppendError"
+        ? "decode"
+        : "unknown";
     retryable = true;
   } else if (data.type === "networkError") {
     code = "network";

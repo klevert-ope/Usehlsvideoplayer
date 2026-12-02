@@ -13,6 +13,7 @@ const {
   Usehlsplayer,
   useHlsVideoPlayer,
   useHlsController,
+  useHlsMetrics,
   useHlsPlayer,
   usePlaybackState,
 } = require("usehlsvideoplayer");
@@ -52,7 +53,7 @@ async function mount(t) {
 
   return {
     renderNode: (node) =>
-      act(() => root.render(createElement(StrictMode, null, node))),
+      act(async () => root.render(createElement(StrictMode, null, node))),
     get video() {
       return container.querySelector("video");
     },
@@ -181,6 +182,206 @@ test("React replaces a session when a reused hlsConfig changes", async (t) => {
   await player.renderNode(createElement(Player, { hlsConfig: config }));
   await player.renderNode(createElement(Player, { hlsConfig: { ...config } }));
   assert.deepEqual(loaded, [...initial, 2]);
+});
+
+test("inline nested HLS policies stay attached until a policy field changes", async (t) => {
+  const player = await mount(t);
+  const loaded = [];
+  t.mock.method(Hls, "isSupported", () => true);
+  t.mock.method(Hls.prototype, "attachMedia", () => {});
+  t.mock.method(Hls.prototype, "loadSource", function () {
+    loaded.push(this.config.manifestLoadPolicy.default.maxLoadTimeMs);
+  });
+  const policy = {
+    maxTimeToFirstByteMs: 1000,
+    maxLoadTimeMs: 5000,
+    timeoutRetry: null,
+    errorRetry: null,
+  };
+  let renders = 0;
+  function Player({ inline }) {
+    const { videoRef } = useHlsPlayer({
+      src: ++renders < 15 ? "/stream" : null,
+      hlsConfig: {
+        manifestLoadPolicy: { default: inline ? { ...policy } : policy },
+      },
+    });
+    return createElement("video", { ref: videoRef });
+  }
+  await player.renderNode(createElement(Player, { inline: true }));
+  const initial = loaded.length;
+  assert.ok(initial > 0 && renders < 15);
+  await player.renderNode(createElement(Player, { inline: false }));
+  assert.equal(loaded.length, initial);
+  policy.maxLoadTimeMs = 6000;
+  await player.renderNode(createElement(Player, { inline: false }));
+  assert.deepEqual(loaded.slice(initial), [6000]);
+});
+
+test("legacy object refs follow child-only video replacement", async (t) => {
+  const player = await mount(t);
+  t.mock.method(globalThis.window.HTMLMediaElement.prototype, "load", () => {});
+  t.mock.method(
+    globalThis.window.HTMLMediaElement.prototype,
+    "canPlayType",
+    () => "maybe",
+  );
+  t.mock.method(Hls, "isSupported", () => false);
+  let select;
+  function Video({ videoRef }) {
+    const [key, setKey] = React.useState(1);
+    select = setKey;
+    return key ? createElement("video", { key, ref: videoRef }) : null;
+  }
+  function Owner() {
+    const { videoRef } = Usehlsplayer("/stream");
+    return createElement(Video, { videoRef });
+  }
+  await player.renderNode(createElement(Owner));
+  const original = player.video;
+  assert.equal(original.getAttribute("src"), "https://example.test/stream");
+  await act(() => select(0));
+  assert.equal(original.getAttribute("src"), null);
+  await act(() => select(2));
+  assert.notEqual(player.video, original);
+  assert.equal(player.video.getAttribute("src"), "https://example.test/stream");
+});
+
+test("changing autoplay and quality retains the HLS session", async (t) => {
+  const player = await mount(t);
+  const instances = [];
+  t.mock.method(Hls, "isSupported", () => true);
+  t.mock.method(Hls.prototype, "loadSource", function () {
+    instances.push(this);
+  });
+  t.mock.method(Hls.prototype, "attachMedia", () => {});
+  const levels = [
+    { bitrate: 100000, height: 180, width: 320 },
+    { bitrate: 300000, height: 360, width: 640 },
+  ];
+  t.mock.getter(Hls.prototype, "levels", () => levels);
+  const media = globalThis.window.HTMLMediaElement.prototype;
+  const play = t.mock.method(media, "play", () => Promise.resolve());
+  function Player(props) {
+    const { videoRef } = useHlsPlayer({ src: "/stream", ...props });
+    return createElement("video", { ref: videoRef });
+  }
+  await player.renderNode(createElement(Player));
+  const count = instances.length;
+  const hls = instances.at(-1);
+  await act(async () => {
+    hls.listeners(Hls.Events.MANIFEST_PARSED).at(-2)();
+  });
+  await player.renderNode(
+    createElement(Player, { autoPlay: true, quality: { maxHeight: 180 } }),
+  );
+  assert.equal(play.mock.callCount(), 0);
+  assert.equal(hls.autoLevelCapping, 0);
+  await act(async () => {
+    Object.defineProperty(player.video, "readyState", { value: 4 });
+    player.video.dispatchEvent(new window.Event("canplay"));
+  });
+  assert.equal(play.mock.callCount(), 1);
+  await player.renderNode(createElement(Player, { autoPlay: false }));
+  assert.equal(instances.length, count);
+  assert.equal(hls.autoLevelCapping, -1);
+});
+
+test("native autoplay policy denial remains visible after readiness", async (t) => {
+  const player = await mount(t);
+  const media = globalThis.window.HTMLMediaElement.prototype;
+  t.mock.method(media, "load", () => {});
+  t.mock.method(media, "canPlayType", () => "maybe");
+  const play = t.mock.method(media, "play", () =>
+    Promise.reject(new window.DOMException("Denied", "NotAllowedError")),
+  );
+  let store;
+  function Player() {
+    const player = useHlsPlayer({
+      src: "/stream",
+      engine: "native",
+      autoPlay: true,
+    });
+    store = player.store;
+    return createElement("video", { ref: player.videoRef, preload: "none" });
+  }
+  await player.renderNode(createElement(Player));
+  const count = play.mock.callCount();
+  assert.ok(count > 0);
+  assert.equal(store.getState().error.code, "playback-blocked");
+  await act(async () => {
+    Object.defineProperty(player.video, "readyState", { value: 4 });
+    player.video.dispatchEvent(new window.Event("canplay"));
+  });
+  assert.equal(play.mock.callCount(), count);
+  assert.equal(store.getState().error.code, "playback-blocked");
+});
+
+test("state and metrics hooks preserve a class store receiver", async (t) => {
+  const player = await mount(t);
+  class Store {
+    state = { status: "ready" };
+    metrics = { startupMs: 15 };
+    subscriptions = 0;
+    getState() {
+      return this.state;
+    }
+    getMetrics() {
+      return this.metrics;
+    }
+    subscribe() {
+      this.subscriptions++;
+      return () => this.subscriptions--;
+    }
+    subscribeMetrics() {
+      return this.subscribe();
+    }
+  }
+  const store = new Store();
+  function Player() {
+    const state = usePlaybackState(store);
+    const metrics = useHlsMetrics(store);
+    return createElement("video", {
+      "data-value": state.status + metrics.startupMs,
+    });
+  }
+  await player.renderNode(createElement(Player));
+  assert.equal(player.video.dataset.value, "ready15");
+  assert.equal(store.subscriptions, 2);
+  await player.unmount();
+  assert.equal(store.subscriptions, 0);
+});
+
+test("unchanged live playlists preserve rendition and track snapshots", async (t) => {
+  const player = await mount(t);
+  let hls, store;
+  t.mock.method(Hls, "isSupported", () => true);
+  t.mock.method(Hls.prototype, "loadSource", function () {
+    hls = this;
+  });
+  t.mock.method(Hls.prototype, "attachMedia", () => {});
+  function Player() {
+    const player = useHlsController({ src: "/stream" });
+    store = player.store;
+    return createElement("video", { ref: player.videoRef });
+  }
+  await player.renderNode(createElement(Player));
+  const update = hls.listeners(Hls.Events.LEVEL_UPDATED).at(-1);
+  const details = { live: true, edge: 50 };
+  update(Hls.Events.LEVEL_UPDATED, { details });
+  await Promise.resolve();
+  const previous = store.getState();
+  let updates = 0;
+  const unsubscribe = store.subscribe(() => updates++);
+  update(Hls.Events.LEVEL_UPDATED, { details });
+  update(Hls.Events.LEVEL_UPDATED, { details: { ...details, edge: 51 } });
+  await Promise.resolve();
+  unsubscribe();
+  const current = store.getState();
+  assert.equal(updates, 1);
+  assert.equal(current.live.edge, 51);
+  for (const key of ["quality", "audio", "subtitles"])
+    assert.equal(current[key], previous[key]);
 });
 
 test("native HLS handles a late video ref, playback errors and cleanup", async (t) => {
@@ -445,6 +646,37 @@ test("restricted providers reject origin confusion before requesting credentials
   assert.equal(request.mode, "cors");
   assert.equal(request.referrerPolicy, "no-referrer");
   assert.equal(request.headers.get("authorization"), "synthetic-private");
+});
+
+test("retrying the first deferred load preserves its configured position", async (t) => {
+  const player = await mount(t);
+  const { browserEngineFactory } = require("../dist/cjs/engines.js");
+  let hls;
+  t.mock.method(Hls, "isSupported", () => true);
+  t.mock.method(Hls.prototype, "loadSource", function () {
+    hls = this;
+  });
+  t.mock.method(Hls.prototype, "attachMedia", () => {});
+  const positions = [];
+  t.mock.method(Hls.prototype, "startLoad", (position) => {
+    positions.push(position);
+    if (positions.length === 1) throw new Error("Loader setup failed");
+  });
+  await player.render({ source: null });
+  const engine = browserEngineFactory({
+    video: player.video,
+    url: new URL("https://example.test/stream"),
+    options: { hlsConfig: { autoStartLoad: false, startPosition: 12 } },
+    changed() {},
+    failed() {},
+  });
+  t.after(() => engine.destroy());
+  engine.attach();
+  hls.listeners(Hls.Events.MANIFEST_PARSED).at(-2)();
+  assert.throws(() => engine.startLoading(), /Loader setup failed/);
+  engine.startLoading();
+  engine.startLoading();
+  assert.deepEqual(positions, [12, 12, -1]);
 });
 
 test("the hls adapter limits decoder recovery to an actual decoder error", async (t) => {

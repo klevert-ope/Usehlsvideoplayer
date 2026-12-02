@@ -13,6 +13,8 @@ Safari and iOS browsers can select different paths depending on the OS and media
 
 Use the result of `controls.play()` before updating a custom play button. A browser can deny autoplay or interrupt a pending play request when the user pauses or changes source. The controller returns `false` in either case. A policy denial exposes the non-fatal `playback-blocked` error so the UI can offer a play button. [WebKit autoplay guidance](https://webkit.org/blog/7734/auto-play-policy-changes-for-macos/) · [Chrome play interruption guidance](https://developer.chrome.com/blog/play-request-was-interrupted)
 
+On the hls.js path, the custom subtitle selector lists subtitle renditions declared in the HLS manifest. For in-band captions and application-owned `<track>` elements exposed by the browser, use native video controls or the video's `textTracks` list. On the native HLS path, the library reads subtitle and caption tracks directly from that list.
+
 Automatic quality preferences, authentication renewal, and recovery deadlines require [2.1.0 or later](../CHANGELOG.md#210). Startup and stall deadlines also apply to native playback when enabled. Native recovery reconstructs the source. Automated adapter tests exercise native source assignment, error reporting and cleanup. Actual Safari and iOS decoding is unverified.
 
 The AirPlay recipe selects native HLS in Safari. It uses a public HTTPS stream that the receiver can reach. Playback on a physical AirPlay receiver is pending. [AirPlay recipe](usage.md#use-airplay-from-safari) · [Device check](qualification.md#airplay-device-check)

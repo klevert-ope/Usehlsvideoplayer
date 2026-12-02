@@ -1,12 +1,13 @@
 import Hls from "hls.js";
 import { abortable } from "./async.js";
-import { qualitySelection } from "./quality.js";
+import { hasQualityCaps, qualitySelection } from "./quality.js";
 import { selectEngine } from "./engine-selection.js";
 import { classifyHlsError, failure, sourceUrl } from "./errors.js";
 import type {
   EngineKind,
   PlaybackError,
   PlayerOptions,
+  QualityPreferences,
   QualityState,
   RequestOptions,
   TrackState,
@@ -48,6 +49,34 @@ export interface PlaybackEngine {
 }
 
 export type EngineFactory = (context: EngineContext) => PlaybackEngine | null;
+
+export interface SessionEngine extends PlaybackEngine {
+  updateQuality?(quality?: QualityPreferences): void;
+}
+
+function sameRows<T extends object>(
+  a: readonly T[] | undefined,
+  b: readonly T[],
+) {
+  return (
+    a?.length === b.length &&
+    b.every((row, index) =>
+      Object.entries(row).every(
+        ([key, value]) => a[index]?.[key as keyof T] === value,
+      ),
+    )
+  );
+}
+
+function trackSnapshot(
+  previous: TrackState | undefined,
+  next: TrackState,
+): TrackState {
+  if (!previous || !sameRows(previous.tracks, next.tracks)) return next;
+  return previous.selected === next.selected
+    ? previous
+    : { ...next, tracks: previous.tracks };
+}
 
 const policyMarker = "HLS_REQUEST_POLICY";
 
@@ -117,19 +146,31 @@ function hlsEngine({
   options,
   changed,
   failed,
-}: EngineContext): PlaybackEngine {
+}: EngineContext): SessionEngine {
+  type LoadingPhase =
+    | "waiting-manifest"
+    | "manifest-ready"
+    | "loading"
+    | "destroyed";
+  const loadingTransitions: Readonly<
+    Record<LoadingPhase, readonly LoadingPhase[]>
+  > = {
+    "waiting-manifest": ["manifest-ready", "destroyed"],
+    "manifest-ready": ["loading", "destroyed"],
+    loading: ["loading", "destroyed"],
+    destroyed: [],
+  };
   const policy = options.request;
   const lifetime = new AbortController();
   const fetchSetup = policy && requestPolicy(policy, url, lifetime.signal);
   let loadRequested = options.hlsConfig?.autoStartLoad !== false;
   const validPreference = (value: number | undefined) =>
     value !== undefined && Number.isFinite(value) && value > 0;
-  const quality =
-    options.quality && Object.values(options.quality).some(validPreference)
-      ? options.quality
+  const effectiveQuality = (quality?: QualityPreferences) =>
+    hasQualityCaps(quality) || validPreference(quality?.startBitrate)
+      ? quality
       : undefined;
-  const hasCaps =
-    validPreference(quality?.maxHeight) || validPreference(quality?.maxBitrate);
+  let quality = effectiveQuality(options.quality);
   const kind = "hls.js";
   const rejectPolicy = policy && !fetchSetup;
   const defaultLoader = Hls.DefaultConfig.loader;
@@ -138,7 +179,7 @@ function hlsEngine({
     : new Hls({
         ...options.hlsConfig,
         ...(quality ? { autoStartLoad: false, minAutoBitrate: 0 } : {}),
-        ...(hasCaps
+        ...(hasQualityCaps(quality)
           ? {
               capLevelToPlayerSize: false,
               capLevelOnFPSDrop: false,
@@ -161,15 +202,27 @@ function hlsEngine({
           : {}),
         debug: false,
       });
-  let active = true;
-  let manifestReady = false;
+  let phase: LoadingPhase = "waiting-manifest";
+  let refreshQueued = false;
   let live: EngineFeatures["live"];
   let metadata: EngineFeatures = {};
 
+  function isDestroyed() {
+    return phase === "destroyed";
+  }
+
+  function moveLoading(next: LoadingPhase): boolean {
+    if (phase === next) return true;
+    if (!loadingTransitions[phase].includes(next)) return false;
+    phase = next;
+    return true;
+  }
+
   function applyQuality(startup = false) {
-    if (!hls || !quality || !hls.levels.length) return;
+    if (phase === "destroyed" || !hls || !quality || !hls.levels.length)
+      return;
     const { cap, start } = qualitySelection(hls.levels, quality);
-    hls.autoLevelCapping = cap;
+    if (cap >= 0) hls.autoLevelCapping = cap;
     if (startup) {
       if (start !== undefined) hls.startLevel = start;
       else if (cap >= 0 && hls.startLevel > cap) hls.startLevel = cap;
@@ -177,7 +230,7 @@ function hlsEngine({
   }
 
   function refresh() {
-    if (!active || !hls) return;
+    if (phase === "destroyed" || !hls) return;
     const tracks = (
       list: typeof hls.audioTracks,
       index: number,
@@ -189,39 +242,80 @@ function hlsEngine({
       })),
       selected: index < 0 ? null : index,
     });
+    const levels = hls.levels.map(({ bitrate, width, height }, id) => ({
+      id,
+      bitrate,
+      width,
+      height,
+    }));
+    const previousQuality = metadata.quality;
+    const nextQuality: QualityState = {
+      levels:
+        previousQuality && sameRows(previousQuality.levels, levels)
+          ? previousQuality.levels
+          : levels,
+      mode: hls.levels.length
+        ? hls.autoLevelEnabled
+          ? "auto"
+          : "manual"
+        : "unavailable",
+      selected: hls.manualLevel < 0 ? null : hls.manualLevel,
+      current: hls.currentLevel < 0 ? null : hls.currentLevel,
+    };
     metadata = {
-      manifestReady,
+      manifestReady: phase !== "waiting-manifest",
       bandwidthEstimate: Number.isFinite(hls.bandwidthEstimate)
         ? hls.bandwidthEstimate
         : null,
-      quality: {
-        levels: hls.levels.map(({ bitrate, width, height }, id) => ({
-          id,
-          bitrate,
-          width,
-          height,
-        })),
-        mode: hls.levels.length
-          ? hls.autoLevelEnabled
-            ? "auto"
-            : "manual"
-          : "unavailable",
-        selected: hls.manualLevel < 0 ? null : hls.manualLevel,
-        current: hls.currentLevel < 0 ? null : hls.currentLevel,
-      },
-      audio: tracks(hls.audioTracks, hls.audioTrack),
-      subtitles: tracks(
-        hls.subtitleTracks,
-        hls.subtitleDisplay ? hls.subtitleTrack : -1,
+      quality:
+        previousQuality &&
+        previousQuality.levels === nextQuality.levels &&
+        previousQuality.mode === nextQuality.mode &&
+        previousQuality.current === nextQuality.current &&
+        previousQuality.selected === nextQuality.selected
+          ? previousQuality
+          : nextQuality,
+      audio: trackSnapshot(
+        metadata.audio,
+        tracks(hls.audioTracks, hls.audioTrack),
+      ),
+      subtitles: trackSnapshot(
+        metadata.subtitles,
+        tracks(
+          hls.subtitleTracks,
+          hls.subtitleDisplay ? hls.subtitleTrack : -1,
+        ),
       ),
       live: live && { ...live, syncPosition: hls.liveSyncPosition },
     };
     changed();
   }
 
+  function scheduleRefresh() {
+    if (phase === "destroyed" || refreshQueued) return;
+    refreshQueued = true;
+    queueMicrotask(() => {
+      refreshQueued = false;
+      refresh();
+    });
+  }
+
+  function startLoading() {
+    if (phase === "destroyed" || !hls) return;
+    if (phase === "waiting-manifest") {
+      loadRequested = true;
+      return;
+    }
+    if (phase !== "loading") applyQuality(true);
+    const position = phase === "loading" ? -1 : hls.config.startPosition;
+    hls.startLoad(position);
+    moveLoading("loading");
+  }
+
   return {
     kind,
     attach() {
+      if (phase === "destroyed") return;
       if (
         !hls ||
         (policy &&
@@ -232,9 +326,13 @@ function hlsEngine({
       }
       const events = Hls.Events;
       hls.on(events.MANIFEST_PARSED, () => {
-        manifestReady = true;
-        applyQuality(true);
-        if (quality && loadRequested && active) hls.startLoad();
+        if (phase !== "waiting-manifest") return;
+        moveLoading("manifest-ready");
+        if (hls.config.autoStartLoad) {
+          applyQuality(true);
+          moveLoading("loading");
+        } else if (loadRequested) startLoading();
+        else applyQuality();
       });
       hls.on(events.LEVELS_UPDATED, () => applyQuality());
       for (const event of [
@@ -247,19 +345,19 @@ function hlsEngine({
         events.SUBTITLE_TRACKS_UPDATED,
         events.SUBTITLE_TRACK_SWITCH,
       ] as const)
-        hls.on(event, () => queueMicrotask(refresh));
+        hls.on(event, scheduleRefresh);
       hls.on(events.LEVEL_UPDATED, (_event, { details }) => {
         live = { isLive: details.live, edge: details.edge, syncPosition: null };
-        queueMicrotask(refresh);
+        scheduleRefresh();
       });
       hls.on(events.ERROR, (_event, data) => {
-        if (!active) return;
+        if (phase === "destroyed") return;
         const error =
           policy &&
           data.response?.code === 0 &&
           data.response.text === policyMarker
             ? failure("request-policy", kind)
-            : classifyHlsError(data);
+            : classifyHlsError(data, video.error?.code);
         // A denied request must stop before upstream can keep trying other renditions.
         failed(
           policy && error.code === "authentication"
@@ -268,10 +366,11 @@ function hlsEngine({
         );
       });
       hls.loadSource(url.href);
-      if (active) hls.attachMedia(video);
+      if (!isDestroyed()) hls.attachMedia(video);
     },
     destroy() {
-      active = false;
+      if (phase === "destroyed") return;
+      moveLoading("destroyed");
       lifetime.abort();
       hls?.destroy();
     },
@@ -285,34 +384,54 @@ function hlsEngine({
           }
         : metadata,
     selectQuality(level) {
-      if (!hls) return;
+      if (phase === "destroyed" || !hls) return;
       hls.nextLevel = level === "auto" ? -1 : level;
       if (level === "auto") applyQuality();
       refresh();
     },
     selectAudio(id) {
-      if (!hls) return;
+      if (phase === "destroyed" || !hls) return;
       hls.audioTrack = id;
       refresh();
     },
     selectSubtitle(id) {
-      if (!hls) return;
+      if (phase === "destroyed" || !hls) return;
       hls.subtitleTrack = id === "off" ? -1 : id;
       hls.subtitleDisplay = id !== "off";
       refresh();
     },
-    startLoading: () => {
-      loadRequested = true;
-      if (!quality || hls?.levels.length) hls?.startLoad();
+    startLoading,
+    updateQuality(next) {
+      if (phase === "destroyed" || !hls) return;
+      const hadCap = hasQualityCaps(quality);
+      quality = effectiveQuality(next);
+      const capped = hasQualityCaps(quality);
+      if (phase !== "loading" || hadCap || capped) {
+        hls.config.minAutoBitrate =
+          capped || (phase !== "loading" && quality)
+            ? 0
+            : (options.hlsConfig?.minAutoBitrate ??
+              Hls.DefaultConfig.minAutoBitrate);
+      }
+      if (phase === "waiting-manifest") {
+        hls.config.autoStartLoad =
+          !quality && options.hlsConfig?.autoStartLoad !== false;
+      } else if (capped) {
+        applyQuality();
+      } else if (hadCap) {
+        hls.autoLevelCapping = -1;
+      }
+      scheduleRefresh();
     },
     recover(action) {
-      if (!active || !hls || !hls.levels.length) return false;
+      if (phase === "destroyed" || !hls || !hls.levels.length) return false;
       if (action === "recover-media") {
         if (video.error?.code !== 3) return false;
         hls.recoverMediaError();
       } else {
         hls.stopLoad();
         hls.startLoad(video.currentTime);
+        moveLoading("loading");
       }
       return true;
     },
@@ -329,14 +448,14 @@ function nativeEngine({ video, url, changed }: EngineContext): PlaybackEngine {
   function refresh() {
     const current = tracks();
     const selected = current.findIndex(({ mode }) => mode === "showing");
-    subtitles = {
+    subtitles = trackSnapshot(subtitles, {
       tracks: current.map(({ label, language }, id) => ({
         id,
         label,
         language: language || null,
       })),
       selected: selected < 0 ? null : selected,
-    };
+    });
     changed();
   }
   return {
@@ -367,7 +486,9 @@ function nativeEngine({ video, url, changed }: EngineContext): PlaybackEngine {
   };
 }
 
-export const browserEngineFactory: EngineFactory = (context) => {
+export const browserEngineFactory = (
+  context: EngineContext,
+): SessionEngine | null => {
   const { video, options } = context;
   const mode = options.engine ?? "auto";
   const kind = selectEngine(

@@ -2,6 +2,8 @@
 
 `Usehlsplayer(url, options)` and `useHlsVideoPlayer(url, options)` remain available as deprecated adapters. They return the original `{ videoRef }` object ref and pass flat hls.js options to the engine.
 
+The legacy object ref follows child-only video replacements. Use the stable callback ref from `useHlsPlayer` for new integrations that mount their video conditionally.
+
 ## Switch to `useHlsPlayer`
 
 1. Replace the legacy import with `useHlsPlayer` from the package root.

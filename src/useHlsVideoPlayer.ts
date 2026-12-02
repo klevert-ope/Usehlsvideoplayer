@@ -9,8 +9,8 @@ import {
   type RefObject,
 } from "react";
 import type { HlsConfig } from "hls.js";
-import { createPlaybackController } from "./controller.js";
-import { snapshotPlayerOptions } from "./options.js";
+import { createSessionController } from "./controller.js";
+import { sameHlsConfig, snapshotPlayerOptions } from "./options.js";
 import { initialState } from "./state.js";
 import type {
   PlaybackController,
@@ -55,20 +55,23 @@ function sameOptions(a: PlayerOptions, b: PlayerOptions): boolean {
     hlsConfig: hlsA,
     request: requestA,
     recovery: recoveryA,
-    quality: qualityA,
-    ...simpleA
+    engine: engineA,
+    metrics: metricsA,
+    lowLatency: lowLatencyA,
   } = a;
   const {
     hlsConfig: hlsB,
     request: requestB,
     recovery: recoveryB,
-    quality: qualityB,
-    ...simpleB
+    engine: engineB,
+    metrics: metricsB,
+    lowLatency: lowLatencyB,
   } = b;
   return (
-    equalFields(simpleA, simpleB) &&
-    equalFields(hlsA, hlsB) &&
-    equalFields(qualityA, qualityB) &&
+    engineA === engineB &&
+    metricsA === metricsB &&
+    lowLatencyA === lowLatencyB &&
+    sameHlsConfig(hlsA, hlsB) &&
     (recoveryA === false || recoveryB === false
       ? recoveryA === recoveryB
       : equalFields(recoveryA, recoveryB)) &&
@@ -98,7 +101,9 @@ function useSession(
   getVideo: () => HTMLVideoElement | null,
   options: UseHlsPlayerOptions,
 ): PlaybackController {
-  const [controller] = useState(() => createPlaybackController());
+  const [{ controller, updateSession }] = useState(() =>
+    createSessionController(),
+  );
   const previous = useRef<Session | null>(null);
   const callback = useRef(options.onEvent);
 
@@ -123,8 +128,17 @@ function useSession(
       last.video === video &&
       last.src === src &&
       sameOptions(last.options, config)
-    )
-      return;
+    ) {
+      const autoplayChanged =
+        Boolean(last.options.autoPlay) !== Boolean(config.autoPlay);
+      const qualityChanged = !equalFields(last.options.quality, config.quality);
+      if (!autoplayChanged && !qualityChanged) return;
+      if (updateSession(config, autoplayChanged, qualityChanged)) {
+        last.options.autoPlay = config.autoPlay;
+        last.options.quality = config.quality && { ...config.quality };
+        return;
+      }
+    }
     previous.current = {
       video,
       src,
@@ -174,17 +188,25 @@ export function usePlaybackState<T>(
         return selected;
       };
     }
-    return [cache(store.getState), cache(() => serverState)];
+    return [cache(() => store.getState()), cache(() => serverState)];
   }, [store, selector, isEqual]);
-  return useSyncExternalStore(store.subscribe, getSnapshot, getServerSnapshot);
+  const subscribe = useMemo(
+    () => (listener: () => void) => store.subscribe(listener),
+    [store],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
 
 export function useHlsMetrics(store: PlaybackStore) {
-  return useSyncExternalStore(
-    store.subscribeMetrics,
-    store.getMetrics,
-    getServerMetrics,
+  const [subscribe, getSnapshot] = useMemo(
+    () =>
+      [
+        (listener: () => void) => store.subscribeMetrics(listener),
+        () => store.getMetrics(),
+      ] as const,
+    [store],
   );
+  return useSyncExternalStore(subscribe, getSnapshot, getServerMetrics);
 }
 
 export function useHlsPlayer(options: UseHlsPlayerOptions) {
@@ -227,7 +249,20 @@ export function useHlsVideoPlayer(
   src: string | null | undefined,
   options: HlsPlayerOptions = {},
 ): HlsPlayerResult {
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const [, setVideo] = useState<HTMLVideoElement | null>(null);
+  const videoRef = useMemo(() => {
+    let video: HTMLVideoElement | null = null;
+    return {
+      get current() {
+        return video;
+      },
+      set current(value: HTMLVideoElement | null) {
+        if (video === value) return;
+        video = value;
+        setVideo(value);
+      },
+    };
+  }, []);
   const { onError, ...hlsConfig } = options;
   useSession(() => videoRef.current, {
     src,

@@ -300,6 +300,21 @@ test("classifies failures without copying response or exception text", () => {
   );
   assert.equal(network.code, "segment");
   assert.equal(network.retryable, true);
+  assert.deepEqual(
+    classifyHlsError({
+      fatal: false,
+      type: "mediaError",
+      details: "bufferStalledError",
+      error: new Error("secret"),
+    }),
+    {
+      code: "unknown",
+      engine: "hls.js",
+      fatal: false,
+      retryable: false,
+      message: "The playhead stalled or skipped a media buffer gap.",
+    },
+  );
   assert.equal(
     classifyHlsError({
       fatal: true,

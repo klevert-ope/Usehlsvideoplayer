@@ -19,7 +19,7 @@ Authentication renewal, recovery deadlines, `quality`, and the additional metric
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src`        | React only. Omitted, `null`, or an empty string leaves playback idle. The controller resolves relative HTTP or HTTPS URLs against the video's document base URL. A URL with a username or password is invalid. |
 | `onEvent`    | React only. Receives transition, error, and recovery events. Changing the callback preserves the active session. The core controller provides an `onEvent(listener)` method.                                   |
-| `autoPlay`   | `false`. When true, the controller requests playback on first readiness, subject to the browser's autoplay policy.                                                                                             |
+| `autoPlay`   | `false`. When true, native HLS requests playback on attachment and hls.js requests it on readiness. Both follow the browser's autoplay policy.                                                                 |
 | `lowLatency` | Defaults to the hls.js setting. An explicit value overrides `hlsConfig.lowLatencyMode`. The browser controls latency on the native path.                                                                       |
 | `engine`     | `"auto"` prefers hls.js and falls back to native HLS when hls.js is unavailable. `"hls.js"` and `"native"` require the selected engine. The `request` option requires hls.js.                                  |
 | `metrics`    | `false`. When true, the controller publishes a separate metrics snapshot on attachment and samples it every second.                                                                                            |
@@ -27,6 +27,10 @@ Authentication renewal, recovery deadlines, `quality`, and the additional metric
 | `hlsConfig`  | Partial hls.js configuration from trusted application code. See the [security policy](../SECURITY.md) for overrides and limits.                                                                                |
 | `request`    | Off by default. Enables the origin allowlist and optional request headers. `credentials` defaults to `"same-origin"` in this mode. See the [security policy](../SECURITY.md) for the request rules.            |
 | `quality`    | Off by default. hls.js automatic quality preferences: `maxHeight`, `maxBitrate`, and `startBitrate`. Native HLS manages its own quality. See [automatic quality preferences](#automatic-quality-preferences).  |
+
+In React, enabling `autoPlay` can start the current source. Disabling it cancels a pending autoplay intent and leaves ongoing playback alone. Equivalent plain nested `hlsConfig` values preserve the session. Keep configuration callbacks, constructors and request providers stable when their behaviour stays the same. Changing the request allowlist replaces the active session and cancels pending requests.
+
+Set `hlsConfig.startPosition` in seconds for an initial VOD resume position. It also applies when using quality preferences or when first calling `startLoading()` with `autoStartLoad: false`. For an interactive seek, wait until a seekable range or finite duration appears. Before either value is available, `controls.seek()` returns `false`.
 
 ### Recovery options
 
@@ -99,6 +103,8 @@ The controller delivers `PlaybackEvent` values synchronously as it publishes cha
 
 Non-fatal hls.js errors appear as events while hls.js retries or switches renditions. A fatal, retryable error can move the controller to `recovering`. The controller requests an applicable loading restart or decoder recovery from the adapter; it reconstructs the engine if unavailable. A timed-out operation forces reconstruction on the next attempt. Every action, including authentication renewal, consumes the source-wide budget. Requested playback must make progress before recovery succeeds; deliberately paused playback needs readiness. Reconstruction restores the last known position when possible: live-edge viewers resume near the new sync position, while DVR viewers retain their position inside the seekable window. Track choices may revert to stream defaults after reconstruction. Permanent errors and exhausted budgets end in `error`.
 
+Startup, stall and recovery deadlines emit an `unknown` error with a fixed message naming the missed deadline. A hls.js buffer stall or gap also has its own fixed message. Decoder recovery requires a browser media decode error.
+
 ## Metrics
 
 | Field                          | Measurement                                                                                                                             |
@@ -135,6 +141,8 @@ Reactive renewal is not a token scheduler. For regular expiry during long sessio
 `quality: { maxHeight?, maxBitrate?, startBitrate? }` applies only to hls.js. Heights are pixels; bitrates are advertised bits per second. Non-positive and non-finite preferences are ignored. Caps select a conservative prefix of the upstream ladder, because bitrate and resolution ordering can differ. When no rendition fits, playback falls back to the lowest rendition. These are preferences, not hard transfer limits.
 
 `startBitrate` selects the highest advertised bitrate within the startup preference and automatic cap, falling back to the lowest rendition. It overrides `hlsConfig.startLevel` when specified. Valid quality preferences reset `minAutoBitrate` to zero so an upstream floor cannot raise the chosen startup level. Explicit caps also clamp a conflicting startup level and disable `capLevelToPlayerSize` and `capLevelOnFPSDrop` so those mechanisms cannot overwrite the preference. Other ABR behaviour stays upstream-owned. Manual selection can exceed the preference; selecting `auto` reapplies it. Native HLS manages its own quality.
+
+In React, height and bitrate caps update the active hls.js session. When you use `capLevelToPlayerSize` or `capLevelOnFPSDrop` in `hlsConfig`, adding the first explicit cap or removing the last one reattaches the engine to reconfigure those upstream controllers. Changes to `startBitrate` apply on initial loading or the next attachment.
 
 ## Additional opt-in measurements
 

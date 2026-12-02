@@ -132,14 +132,17 @@ function PlayerSettings({
   onLimit: (value: number | undefined) => void;
 }) {
   const { state, controls, quality, audio, subtitles } = player;
+  const native = state.engine === "native";
   const selectedLevel = quality.levels.find(
     ({ id }) => id === quality.selected,
   );
-  const qualitySummary = selectedLevel
-    ? selectedLevel.height + "p"
-    : maxHeight
-      ? "Auto · up to " + maxHeight + "p"
-      : "Auto";
+  const qualitySummary = native
+    ? "Browser-managed"
+    : selectedLevel
+      ? selectedLevel.height + "p"
+      : maxHeight
+        ? "Auto · up to " + maxHeight + "p"
+        : "Auto";
 
   return (
     <div className="preferences">
@@ -170,6 +173,7 @@ function PlayerSettings({
         <label className="setting-row">
           Auto resolution limit
           <select
+            disabled={native}
             value={maxHeight ?? ""}
             onChange={(e) =>
               onLimit(e.target.value ? Number(e.target.value) : undefined)

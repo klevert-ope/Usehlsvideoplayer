@@ -33,6 +33,12 @@ test("playground demonstrates renewal and keeps the quality controls distinct", 
   await page.getByText("Quality options").click();
   await expect(page.getByLabel("Auto resolution limit")).toBeVisible();
   await expect(page.getByLabel("Quality")).toHaveCount(1);
+  const video = page.locator("video");
+  const attachment = await video.evaluate((video) => video.currentSrc);
+  await page.getByLabel("Auto resolution limit").selectOption("180");
+  await expect(page.getByText("Auto · up to 180p")).toBeVisible();
+  expect(await video.evaluate((video) => video.currentSrc)).toBe(attachment);
+  await expect(page.getByTestId("status")).toHaveText("playing");
   await page.screenshot({
     path: info.outputPath("playground.png"),
     fullPage: true,
@@ -60,6 +66,64 @@ test("startup bitrate preference takes precedence over an upstream bitrate floor
     .poll(() => page.evaluate(() => window.upgrade.frames))
     .toBeGreaterThan(10);
   expect(firstSegment).toMatch(/\/low\//);
+});
+
+for (const deferred of [false, true]) {
+  test(`configured start position survives ${deferred ? "deferred loading" : "quality preferences"}`, async ({
+    page,
+  }) => {
+    let firstSegment;
+    page.on("request", (request) => {
+      const match = /\/fixtures\/cmaf\/segment(\d+)\.m4s/.exec(request.url());
+      if (match) firstSegment ??= Number(match[1]);
+    });
+    await initialise(page);
+    await page.evaluate((deferred) => {
+      const { controller, video } = window.upgrade;
+      controller.setSource(video, "/fixtures/cmaf/index.m3u8", {
+        autoPlay: true,
+        hlsConfig: { startPosition: 12, autoStartLoad: !deferred },
+        quality: deferred ? undefined : { maxHeight: 720 },
+      });
+      if (deferred) controller.controls.startLoading();
+    }, deferred);
+    await expect
+      .poll(() => page.evaluate(() => window.upgrade.frames))
+      .toBeGreaterThan(2);
+    expect(firstSegment).toBe(6);
+    expect(
+      await page.evaluate(() => window.upgrade.video.currentTime),
+    ).toBeGreaterThanOrEqual(12);
+  });
+}
+
+test("native autoplay starts with preload disabled when the browser supports HLS", async ({
+  page,
+}) => {
+  await initialise(page);
+  const native = await page.evaluate(() => {
+    const { video } = window.upgrade;
+    return Boolean(
+      video.canPlayType("application/vnd.apple.mpegurl") ||
+      video.canPlayType("application/x-mpegURL"),
+    );
+  });
+  test.skip(!native, "The browser does not advertise native HLS");
+  await page.evaluate(() => {
+    const { controller, video } = window.upgrade;
+    video.preload = "none";
+    video.playsInline = true;
+    controller.setSource(video, "/fixtures/cmaf/index.m3u8", {
+      engine: "native",
+      autoPlay: true,
+    });
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.upgrade.frames))
+    .toBeGreaterThan(2);
+  expect(
+    await page.evaluate(() => window.upgrade.controller.getState().status),
+  ).toBe("playing");
 });
 
 test("quality preferences cap automatic playback, allow manual override and retain fallback", async ({
@@ -330,6 +394,13 @@ test("buffer starvation reaches the opt-in deadline without an initialization lo
           ).length,
       ),
     ).toBe(1);
+    const error = await page.evaluate(
+      () => window.upgrade.controller.getState().error,
+    );
+    expect(error).toMatchObject({
+      code: "unknown",
+      message: "Playback did not advance before the stall deadline.",
+    });
   } finally {
     release();
   }

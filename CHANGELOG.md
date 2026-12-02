@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 2.2.0
 
 - Added desktop browser tests for Low-Latency HLS (LL-HLS) delta updates, full-playlist fallback when history is missing, and a rendition-report switch that presents 360p frames. [Verification results](docs/verification-report.md#ll-hls-delta-and-rendition-report-checks)
 - Added a VOD playlist playground with per-video resume, keyboard navigation and caption controls. [Playlist example](docs/usage.md#build-a-vod-playlist-with-resume)
 - Documented native Safari AirPlay and application-owned OpenTelemetry. AirPlay playback on a physical receiver is pending. [AirPlay recipe](docs/usage.md#use-airplay-from-safari) · [OpenTelemetry recipe](docs/usage.md#bridge-application-telemetry)
+- Hardened playback session lifecycle, recovery, autoplay intent and active quality updates, including deferred HLS loading and configured resume positions.
+- Clarified React configuration updates, native autoplay behavior, subtitle track support and legacy video-ref handling.
+- Added regression coverage for lifecycle transitions, playback policy, quality changes, track snapshots and legacy upgrades.
 
 ## 2.1.1
 

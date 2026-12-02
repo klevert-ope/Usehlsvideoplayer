@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPlaybackController } from "usehlsvideoplayer/core";
+import { createSessionController } from "../dist/esm/controller.js";
 import { qualitySelection } from "../dist/esm/quality.js";
 import { createMetrics } from "../dist/esm/metrics.js";
 
@@ -128,6 +129,61 @@ test("a paused restart with buffered data recovers without another media event",
   assert.equal(sessions[0].destroyed, 0);
 });
 
+test("a buffered restart makes the pending autoplay request and waits for progress", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { controller, video, sessions } = rig(true);
+  t.after(() => controller.destroy());
+  const play = t.mock.method(video, "play");
+  controller.setSource(video, "/vod", {
+    autoPlay: true,
+    recovery: { maxAttempts: 1, baseDelayMs: 0, attemptTimeoutMs: 10 },
+  });
+  video.readyState = 4;
+  sessions[0].context.failed(network);
+  await flush();
+  t.mock.timers.tick(0);
+  assert.equal(play.mock.callCount(), 1);
+  assert.equal(controller.getState().recovery.phase, "running");
+  video.currentTime = 0.5;
+  video.dispatch("timeupdate");
+  assert.equal(controller.getState().status, "playing");
+  assert.equal(controller.getState().recovery.phase, "recovered");
+});
+
+test("quality changes during a scheduled restart reach the retained adapter", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const video = new Video();
+  const actions = [];
+  let context;
+  const { controller, updateSession } = createSessionController((session) => {
+    context = session;
+    return {
+      kind: "hls.js",
+      attach() {},
+      destroy() {},
+      features: () => ({}),
+      updateQuality: (quality) => actions.push(quality.maxHeight),
+      recover: (action) => {
+        actions.push(action);
+        return true;
+      },
+    };
+  });
+  t.after(() => controller.destroy());
+  controller.setSource(video, "/vod", { recovery: { baseDelayMs: 0 } });
+  video.ready();
+  context.failed(network);
+  await flush();
+  assert.equal(
+    updateSession({ quality: { maxHeight: 180 } }, false, true),
+    true,
+  );
+  assert.deepEqual(actions, []);
+  t.mock.timers.tick(0);
+  assert.deepEqual(actions, [180, "restart-loading"]);
+  assert.equal(controller.getState().recovery.phase, "recovered");
+});
+
 for (const target of [30, 2]) {
   test(`recovery needs playback progress after seeking from 10 to ${target}`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -206,6 +262,27 @@ test("deferred recovery remains bounded while the manifest is pending", async (t
   assert.equal(controller.getState().status, "error");
   assert.equal(controller.getState().recovery.phase, "exhausted");
   assert.equal(controller.getState().recovery.attempt, 1);
+});
+
+test("media readiness wins when a deferred manifest recovers on the same sample", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { controller, video, sessions } = rig();
+  t.after(() => controller.destroy());
+  controller.setSource(video, "/vod", {
+    hlsConfig: { autoStartLoad: false },
+    recovery: { maxAttempts: 1, baseDelayMs: 0, startupTimeoutMs: 1000 },
+  });
+  sessions[0].context.failed(network);
+  await flush();
+  t.mock.timers.tick(0);
+  sessions[1].features = { manifestReady: true };
+  video.ready();
+  assert.equal(controller.getState().status, "ready");
+  assert.equal(controller.getState().recovery.phase, "recovered");
+
+  assert.equal(controller.controls.startLoading(), true);
+  t.mock.timers.tick(1000);
+  assert.equal(controller.getState().status, "ready");
 });
 
 test("a manifest parsed after an explicit start does not finish recovery early", async (t) => {

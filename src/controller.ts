@@ -1,12 +1,18 @@
 import {
   browserEngineFactory,
   type EngineFactory,
-  type PlaybackEngine,
+  type SessionEngine,
 } from "./engines.js";
 import { abortable } from "./async.js";
-import { classifyMediaError, failure, sourceUrl } from "./errors.js";
+import {
+  classifyMediaError,
+  failure,
+  playbackDeadline,
+  sourceUrl,
+} from "./errors.js";
 import { createMetrics } from "./metrics.js";
 import { snapshotPlayerOptions } from "./options.js";
+import { hasQualityCaps } from "./quality.js";
 import { canTransition, initialState } from "./state.js";
 import type {
   MediaRange,
@@ -25,7 +31,7 @@ interface Source {
   url: URL;
   options: PlayerOptions;
   attempt: number;
-  wantsPlay: boolean;
+  playIntent: "none" | "autoplay" | "play";
   loadRequested: boolean;
   resumeAt: number | null;
   resumeLive: boolean;
@@ -39,19 +45,57 @@ interface Source {
 }
 
 interface Session {
-  engine?: PlaybackEngine;
+  engine?: SessionEngine;
+  readyMedia?: () => void;
   removeListeners?: () => void;
   lastSample: number;
-  ready: boolean;
-  active: boolean;
+  phase: SessionPhase;
   playRequest: number;
+  pendingPlay?: number;
   errorEpoch: number;
-  suspended: boolean;
-  recovering: boolean;
+  qualityPending?: boolean;
   recoveryTime: number;
   recoverySeekPending: boolean;
   watchdog?: ReturnType<typeof setTimeout>;
   watchTime: number;
+}
+
+// Recovery and media readiness are one lifecycle: spelling their combinations
+// out prevents impossible states such as a suspended, ready session.
+type SessionPhase =
+  | "starting"
+  | "ready"
+  | "suspended"
+  | "recovering"
+  | "recovering-ready"
+  | "stopped";
+
+const sessionTransitions: Readonly<Record<SessionPhase, readonly SessionPhase[]>> =
+  {
+    starting: ["ready", "suspended", "stopped"],
+    ready: ["suspended", "stopped"],
+    suspended: ["recovering", "stopped"],
+    recovering: ["recovering-ready", "starting", "suspended", "stopped"],
+    "recovering-ready": ["ready", "suspended", "stopped"],
+    stopped: [],
+  };
+
+function moveSession(session: Session, next: SessionPhase): boolean {
+  if (session.phase === next) return true;
+  if (!sessionTransitions[session.phase].includes(next)) return false;
+  session.phase = next;
+  return true;
+}
+
+function sessionReady(session: Session): boolean {
+  return session.phase === "ready" || session.phase === "recovering-ready";
+}
+
+function sessionRecovering(session: Session): boolean {
+  return (
+    session.phase === "recovering" ||
+    session.phase === "recovering-ready"
+  );
 }
 
 // The two package formats can be loaded into the same realm. Create their
@@ -112,6 +156,12 @@ function bounded(
 export function createPlaybackController(
   factory: EngineFactory = browserEngineFactory,
 ): PlaybackController {
+  return createSessionController(factory).controller;
+}
+
+export function createSessionController(
+  factory: EngineFactory = browserEngineFactory,
+) {
   let state = initialState();
   let metrics: PlaybackMetrics | null = null;
   let source: Source | undefined;
@@ -206,7 +256,7 @@ export function createPlaybackController(
     const session = owner.session;
     owner.session = undefined;
     if (!session) return;
-    session.active = false;
+    moveSession(session, "stopped");
     clearTimeout(session.watchdog);
     session.removeListeners?.();
     try {
@@ -242,8 +292,8 @@ export function createPlaybackController(
       !pendingSource &&
       source === owner &&
       owner.session === session &&
-      session.active &&
-      !session.suspended
+      session.phase !== "suspended" &&
+      session.phase !== "stopped"
     );
   }
 
@@ -268,17 +318,19 @@ export function createPlaybackController(
     owner.metrics?.quality(features?.quality?.current ?? null);
     owner.metrics?.bandwidth(features?.bandwidthEstimate ?? null);
     let recovered: RecoveryState | undefined;
-    if (session.recovering) {
+    if (sessionRecovering(session)) {
       session.recoverySeekPending ||= video.seeking;
       const deferredManifest =
-        loadingDeferred(owner, session) && features?.manifestReady === true;
+        session.phase === "recovering" &&
+        loadingDeferred(owner, session) &&
+        features?.manifestReady === true;
       const mediaRecovered =
-        session.ready &&
+        sessionReady(session) &&
         !session.recoverySeekPending &&
-        (!owner.wantsPlay ||
+        (owner.playIntent === "none" ||
           (!video.paused && video.currentTime > session.recoveryTime + 0.01));
       if (deferredManifest || mediaRecovered) {
-        session.recovering = false;
+        moveSession(session, deferredManifest ? "starting" : "ready");
         owner.forceRecreate = false;
         clearTimeout(owner.timer);
         recovered = recoveryState(
@@ -286,7 +338,14 @@ export function createPlaybackController(
           "recovered",
           state.recovery?.limit ?? 0,
         );
-        patch = { ...patch, error: null, recovery: recovered };
+        patch = {
+          ...patch,
+          error:
+            patch.error !== null && state.error?.code === "playback-blocked"
+              ? state.error
+              : null,
+          recovery: recovered,
+        };
         status = deferredManifest
           ? "loading"
           : video.paused
@@ -348,12 +407,12 @@ export function createPlaybackController(
     if (!active(owner, session)) return;
     const config = owner.options.recovery;
     const video = owner.video;
-    const startup = !session.ready;
+    const startup = !sessionReady(session);
     const enabled =
       config !== false &&
       (startup ? config?.startupTimeoutMs : config?.stallTimeoutMs);
     const suspended =
-      session.recovering ||
+      sessionRecovering(session) ||
       (!startup &&
         (video.paused ||
           video.seeking ||
@@ -382,7 +441,13 @@ export function createPlaybackController(
           armWatchdog(owner, session, true);
           return;
         }
-        fail(owner, failure("network", session.engine?.kind ?? null, true));
+        fail(
+          owner,
+          playbackDeadline(
+            session.engine?.kind ?? null,
+            startup ? "startup" : "stall",
+          ),
+        );
       },
       bounded(enabled, 30_000, 1000, 120_000),
     );
@@ -410,7 +475,7 @@ export function createPlaybackController(
       () => {
         if (!active(owner, session)) return;
         owner.forceRecreate = true;
-        fail(owner, failure("network", session.engine?.kind ?? null, true));
+        fail(owner, playbackDeadline(session.engine?.kind ?? null, "recovery"));
       },
       bounded(
         config === false ? undefined : config?.attemptTimeoutMs,
@@ -483,28 +548,31 @@ export function createPlaybackController(
       ),
     );
     const session = owner.session;
-    if (session?.ready) {
+    if (session && sessionReady(session)) {
       owner.resumeAt = owner.video.currentTime;
       owner.resumeLive = state.live.isLive === true && state.live.atEdge;
     }
     const retry = (error.retryable || refresh) && owner.attempt < limit;
+    const canRecover =
+      !owner.forceRecreate &&
+      session?.engine?.recover &&
+      !loadingDeferred(owner, session);
+    const decoderError =
+      error.code === "decode" && owner.video.error?.code === 3;
     const action: RecoveryAction = refresh
       ? "refresh-authentication"
-      : !owner.forceRecreate &&
-          session?.engine?.recover &&
-          !loadingDeferred(owner, session) &&
-          ["network", "segment", "manifest", "decode"].includes(error.code)
-        ? error.code === "decode"
-          ? "recover-media"
-          : "restart-loading"
-        : "recreate";
+      : canRecover && decoderError
+        ? "recover-media"
+        : canRecover && ["network", "segment", "manifest"].includes(error.code)
+          ? "restart-loading"
+          : "recreate";
     if (retry) owner.action = action;
     const keep =
       retry &&
       session &&
       (action === "restart-loading" || action === "recover-media");
     if (keep) {
-      session.suspended = true;
+      moveSession(session, "suspended");
       session.errorEpoch++;
       session.playRequest++;
       clearTimeout(session.watchdog);
@@ -549,28 +617,30 @@ export function createPlaybackController(
           return;
         }
         if (keep) {
-          session.suspended = false;
-          session.recovering = true;
+          if (!moveSession(session, "recovering")) return;
           session.recoveryTime = owner.video.currentTime;
           session.recoverySeekPending = owner.video.seeking;
-          session.ready = false;
           attemptDeadline(owner, session);
           let accepted = false;
           try {
-            accepted = inAdapter(() =>
-              session.engine!.recover!(
+            accepted = inAdapter(() => {
+              const engine = session.engine!;
+              if (session.qualityPending) {
+                session.qualityPending = false;
+                engine.updateQuality?.(owner.options.quality);
+              }
+              return engine.recover!(
                 action as "restart-loading" | "recover-media",
-              ),
-            );
+              );
+            });
           } catch {
             /* Reconstruct when upstream rejects the recovery operation. */
           }
           if (!active(owner, session)) return;
           if (accepted) {
             if (action === "restart-loading" && owner.video.readyState >= 3) {
-              session.ready = true;
               owner.resumeAt = null;
-              sample(owner, session);
+              session.readyMedia?.();
             }
             return;
           }
@@ -603,8 +673,8 @@ export function createPlaybackController(
   }
 
   async function play(owner: Source, session: Session): Promise<boolean> {
-    owner.wantsPlay = true;
     const request = ++session.playRequest;
+    session.pendingPlay = request;
     try {
       await owner.video.play();
       return active(owner, session) && session.playRequest === request;
@@ -615,7 +685,7 @@ export function createPlaybackController(
             ? cause.name
             : "";
         if (name === "AbortError") return false;
-        owner.wantsPlay = false;
+        owner.playIntent = "none";
         const error = failure(
           name === "NotAllowedError" ? "playback-blocked" : "unknown",
           session.engine?.kind ?? null,
@@ -626,19 +696,30 @@ export function createPlaybackController(
         if (active(owner, session)) emit({ type: "error", error });
       }
       return false;
+    } finally {
+      if (session.pendingPlay === request) session.pendingPlay = undefined;
     }
+  }
+
+  function playWhenRequested(owner: Source, session: Session) {
+    if (
+      active(owner, session) &&
+      owner.playIntent !== "none" &&
+      owner.video.paused &&
+      (session.pendingPlay === undefined ||
+        session.pendingPlay !== session.playRequest) &&
+      (sessionReady(session) || session.engine?.kind === "native")
+    )
+      void play(owner, session);
   }
 
   function startSession(owner: Source, recovering: boolean) {
     const { video, url, options } = owner;
     const session: Session = {
       lastSample: -Infinity,
-      ready: false,
-      active: true,
+      phase: recovering ? "recovering" : "starting",
       playRequest: 0,
       errorEpoch: 0,
-      suspended: false,
-      recovering,
       recoveryTime: video.currentTime,
       recoverySeekPending: false,
       watchTime: video.currentTime,
@@ -673,11 +754,12 @@ export function createPlaybackController(
       }
       session.engine = engine;
       function ready() {
-        if (!active(owner, session) || session.ready) return;
-        session.ready = true;
+        if (!active(owner, session) || sessionReady(session)) return;
+        const phase = sessionRecovering(session) ? "recovering-ready" : "ready";
+        if (!moveSession(session, phase)) return;
         clearTimeout(session.watchdog);
         session.watchdog = undefined;
-        if (!session.recovering) clearTimeout(owner.timer);
+        if (!sessionRecovering(session)) clearTimeout(owner.timer);
         if (owner.resumeAt !== null) {
           const features = inAdapter(() => session.engine?.features());
           if (!active(owner, session)) return;
@@ -708,12 +790,13 @@ export function createPlaybackController(
           owner,
           session,
           status,
-          session.recovering ? {} : { error: null },
+          sessionRecovering(session) || state.error?.code === "playback-blocked"
+            ? {}
+            : { error: null },
         );
-        if (!active(owner, session)) return;
-        if (active(owner, session) && owner.wantsPlay && video.paused)
-          void play(owner, session);
+        playWhenRequested(owner, session);
       }
+      session.readyMedia = ready;
       const handlers: Record<string, () => void> = {
         canplay: () => {
           if (video.readyState >= 3) ready();
@@ -722,16 +805,17 @@ export function createPlaybackController(
           if (!active(owner, session) || video.paused) return;
           ready();
           if (!active(owner, session)) return;
-          owner.wantsPlay = true;
+          owner.playIntent = "play";
           sample(owner, session, "playing", { error: null });
         },
         play: () => {
-          if (active(owner, session) && !video.paused) owner.wantsPlay = true;
+          if (active(owner, session) && !video.paused)
+            owner.playIntent = "play";
         },
         pause: () => {
           if (!active(owner, session) || !video.paused || video.ended) return;
-          if (session.ready) {
-            owner.wantsPlay = false;
+          if (sessionReady(session)) {
+            owner.playIntent = "none";
             sample(owner, session, "paused");
           }
         },
@@ -743,17 +827,18 @@ export function createPlaybackController(
           if (video.readyState < 3) handlers.waiting?.();
         },
         seeking: () => {
-          if (active(owner, session) && session.recovering)
+          if (active(owner, session) && sessionRecovering(session))
             session.recoverySeekPending = true;
-          if (session.ready && video.seeking) sample(owner, session, "seeking");
+          if (sessionReady(session) && video.seeking)
+            sample(owner, session, "seeking");
         },
         seeked: () => {
           if (!active(owner, session) || video.seeking) return;
-          if (session.recovering) {
+          if (sessionRecovering(session)) {
             session.recoverySeekPending = false;
             session.recoveryTime = video.currentTime;
           }
-          if (session.ready)
+          if (sessionReady(session))
             sample(
               owner,
               session,
@@ -768,7 +853,7 @@ export function createPlaybackController(
         },
         ended: () => {
           if (!active(owner, session) || !video.ended) return;
-          owner.wantsPlay = false;
+          owner.playIntent = "none";
           sample(owner, session, "ended");
         },
         error: () => {
@@ -777,7 +862,7 @@ export function createPlaybackController(
         },
         timeupdate: () => {
           const now = performance.now();
-          if (session.recovering || now - session.lastSample >= 250) {
+          if (sessionRecovering(session) || now - session.lastSample >= 250) {
             session.lastSample = now;
             sample(owner, session);
           }
@@ -818,12 +903,51 @@ export function createPlaybackController(
       if (recovering) attemptDeadline(owner, session);
       inAdapter(() => engine.attach());
       if (active(owner, session)) armWatchdog(owner, session);
+      playWhenRequested(owner, session);
       if (active(owner, session) && recovering && owner.loadRequested)
         inAdapter(() => engine.startLoading?.());
     } catch {
       if (active(owner, session))
         fail(owner, failure("setup", session.engine?.kind ?? null));
     }
+  }
+
+  function updateSession(
+    options: PlayerOptions,
+    autoplayChanged: boolean,
+    qualityChanged: boolean,
+  ): boolean {
+    const owner = source;
+    if (!owner) return true;
+    const session = owner.session;
+    const hlsConfig = owner.options.hlsConfig;
+    const quality = options.quality && { ...options.quality };
+    // hls.js configures its built-in capping controllers at attachment time.
+    if (
+      qualityChanged &&
+      state.engine === "hls.js" &&
+      (hlsConfig?.capLevelToPlayerSize || hlsConfig?.capLevelOnFPSDrop) &&
+      hasQualityCaps(owner.options.quality) !== hasQualityCaps(quality)
+    )
+      return false;
+    owner.options.autoPlay = options.autoPlay;
+    owner.options.quality = quality;
+    if (autoplayChanged) {
+      if (options.autoPlay && owner.playIntent === "none" && owner.video.paused)
+        owner.playIntent = "autoplay";
+      else if (!options.autoPlay && owner.playIntent === "autoplay")
+        owner.playIntent = "none";
+    }
+    if (session?.engine) {
+      if (qualityChanged && session.phase === "suspended")
+        session.qualityPending = true;
+      if (!active(owner, session)) return true;
+      if (qualityChanged)
+        inAdapter(() => session.engine?.updateQuality?.(quality));
+      if (autoplayChanged && options.autoPlay)
+        playWhenRequested(owner, session);
+    }
+    return true;
   }
 
   function setSource(
@@ -868,7 +992,7 @@ export function createPlaybackController(
       url,
       options: snapshotPlayerOptions(options),
       attempt: 0,
-      wantsPlay: options.autoPlay ?? false,
+      playIntent: options.autoPlay ? "autoplay" : "none",
       loadRequested: false,
       resumeAt: null,
       resumeLive: false,
@@ -902,7 +1026,7 @@ export function createPlaybackController(
   function command(
     action: (
       video: HTMLVideoElement,
-      engine: PlaybackEngine,
+      engine: SessionEngine,
       owner: Source,
     ) => boolean,
   ): boolean {
@@ -951,7 +1075,7 @@ export function createPlaybackController(
     events.clear();
   }
 
-  return {
+  const controller: PlaybackController = {
     getState: () => state,
     getMetrics: () => metrics,
     subscribe: (listener) => subscribe(subscribers, listener),
@@ -959,17 +1083,19 @@ export function createPlaybackController(
     onEvent: (listener) => subscribe(events, listener),
     setSource,
     controls: {
-      play: () =>
-        source?.session?.engine && active(source, source.session)
-          ? play(source, source.session)
-          : Promise.resolve(false),
+      play: () => {
+        if (!source?.session?.engine || !active(source, source.session))
+          return Promise.resolve(false);
+        source.playIntent = "play";
+        return play(source, source.session);
+      },
       pause: () => {
         if (
           source &&
           state.status === "recovering" &&
-          (!source.session || source.session.suspended)
+          (!source.session || source.session.phase === "suspended")
         ) {
-          source.wantsPlay = false;
+          source.playIntent = "none";
           try {
             source.video.pause();
             return true;
@@ -978,7 +1104,7 @@ export function createPlaybackController(
           }
         }
         return command((video, _engine, owner) => {
-          owner.wantsPlay = false;
+          owner.playIntent = "none";
           if (owner.session) owner.session.playRequest++;
           video.pause();
           return true;
@@ -1061,4 +1187,5 @@ export function createPlaybackController(
     },
     destroy,
   };
+  return { controller, updateSession };
 }

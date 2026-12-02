@@ -5,6 +5,13 @@ const positive = (value: number | undefined) =>
     ? value
     : undefined;
 
+export function hasQualityCaps(preferences?: QualityPreferences): boolean {
+  return (
+    positive(preferences?.maxHeight) !== undefined ||
+    positive(preferences?.maxBitrate) !== undefined
+  );
+}
+
 /** A cap is a prefix of upstream's ladder, which need not be bitrate-sorted. */
 export function qualitySelection(
   levels: readonly { height: number; bitrate: number }[],

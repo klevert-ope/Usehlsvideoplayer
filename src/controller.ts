@@ -70,15 +70,16 @@ type SessionPhase =
   | "recovering-ready"
   | "stopped";
 
-const sessionTransitions: Readonly<Record<SessionPhase, readonly SessionPhase[]>> =
-  {
-    starting: ["ready", "suspended", "stopped"],
-    ready: ["suspended", "stopped"],
-    suspended: ["recovering", "stopped"],
-    recovering: ["recovering-ready", "starting", "suspended", "stopped"],
-    "recovering-ready": ["ready", "suspended", "stopped"],
-    stopped: [],
-  };
+const sessionTransitions: Readonly<
+  Record<SessionPhase, readonly SessionPhase[]>
+> = {
+  starting: ["ready", "suspended", "stopped"],
+  ready: ["suspended", "stopped"],
+  suspended: ["recovering", "stopped"],
+  recovering: ["recovering-ready", "starting", "suspended", "stopped"],
+  "recovering-ready": ["ready", "suspended", "stopped"],
+  stopped: [],
+};
 
 function moveSession(session: Session, next: SessionPhase): boolean {
   if (session.phase === next) return true;
@@ -92,10 +93,7 @@ function sessionReady(session: Session): boolean {
 }
 
 function sessionRecovering(session: Session): boolean {
-  return (
-    session.phase === "recovering" ||
-    session.phase === "recovering-ready"
-  );
+  return session.phase === "recovering" || session.phase === "recovering-ready";
 }
 
 // The two package formats can be loaded into the same realm. Create their

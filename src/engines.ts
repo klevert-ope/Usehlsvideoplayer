@@ -148,10 +148,7 @@ function hlsEngine({
   failed,
 }: EngineContext): SessionEngine {
   type LoadingPhase =
-    | "waiting-manifest"
-    | "manifest-ready"
-    | "loading"
-    | "destroyed";
+    "waiting-manifest" | "manifest-ready" | "loading" | "destroyed";
   const loadingTransitions: Readonly<
     Record<LoadingPhase, readonly LoadingPhase[]>
   > = {
@@ -219,8 +216,7 @@ function hlsEngine({
   }
 
   function applyQuality(startup = false) {
-    if (phase === "destroyed" || !hls || !quality || !hls.levels.length)
-      return;
+    if (phase === "destroyed" || !hls || !quality || !hls.levels.length) return;
     const { cap, start } = qualitySelection(hls.levels, quality);
     if (cap >= 0) hls.autoLevelCapping = cap;
     if (startup) {

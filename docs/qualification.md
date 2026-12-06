@@ -36,6 +36,12 @@ node --test test/telemetry-recipe.test.mjs
 
 The playlist checks use presented video frames, keyboard focus, caption cues and the restored playback time. They also check playback when browser storage is denied. The telemetry test checks that repeat snapshots produce one measurement per source, that only the selected fields reach the meter and that teardown removes both subscriptions. [Local verification results](verification-report.md#optional-integration-checks)
 
+## Safari playback on GitHub Actions
+
+The **Apple HLS playback** workflow runs desktop Safari and Safari in an Xcode iPhone simulator on separate macOS jobs. Dispatch it from Actions once it is on the default branch, or push a candidate to the dedicated `qa/apple-playback` branch. Each job tries native HLS and automatic engine selection, switching between two H.264/AAC VOD sources on one video element. A pass requires advancing playback and presented frames at the expected size for each source, plus teardown. The jobs upload screenshots, environment details, playback diagnostics and driver logs.
+
+This is browser and simulator evidence, not physical iPhone or AirPlay qualification. Record the two job outcomes separately.
+
 ## AirPlay device check
 
 Run the AirPlay recipe in Safari with a physical receiver available. Play a public HTTPS HLS VOD and use the AirPlay control to select the receiver. Confirm picture and sound on the receiver. Disconnect in Safari and confirm that playback stops on the receiver and can continue locally. Record the tested revision, Safari and OS versions, receiver model and stream format. Physical receiver verification is pending. [AirPlay recipe](usage.md#use-airplay-from-safari)

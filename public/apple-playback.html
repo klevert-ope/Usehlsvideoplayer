@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Apple Safari HLS qualification</title>
+  <h1>Apple Safari HLS qualification</h1>
+  <button id="play" disabled>Play fixture</button>
+  <button id="switch" disabled>Switch and play</button>
+  <p id="status" role="status"></p>
+  <video id="video" playsinline muted controls width="300"></video>
+  <script type="module">
+    import { createPlaybackController } from "/src/core.ts";
+    const video = document.querySelector("#video");
+    const play = document.querySelector("#play");
+    const next = document.querySelector("#switch");
+    const label = document.querySelector("#status");
+    const controller = createPlaybackController();
+    const revision = await fetch("/fixture-revision").then((response) =>
+      response.text(),
+    );
+    const mode =
+      new URLSearchParams(location.search).get("engine") === "auto"
+        ? "auto"
+        : "native";
+    video.muted = true;
+    let rendition = "low";
+    let frames = 0;
+    let frameTime = null;
+    let frameWidth = 0;
+    function attach() {
+      frames = 0;
+      frameTime = null;
+      frameWidth = 0;
+      controller.setSource(video, `/fixtures/${rendition}/index.m3u8`, {
+        engine: mode,
+        recovery: false,
+      });
+    }
+    if (video.requestVideoFrameCallback)
+      video.requestVideoFrameCallback(function frame(_now, metadata) {
+        const expectedWidth = rendition === "low" ? 320 : 640;
+        if (metadata.width === expectedWidth) {
+          frames++;
+          frameTime = metadata.mediaTime;
+          frameWidth = metadata.width;
+        }
+        video.requestVideoFrameCallback(frame);
+      });
+    controller.subscribe(() => {
+      const { engine, status } = controller.getState();
+      label.textContent = `${mode} / ${engine ?? "none"} / ${status}`;
+    });
+    window.applePlayback = {
+      sample() {
+        const { engine, status, error } = controller.getState();
+        return {
+          revision,
+          mode,
+          engine,
+          status,
+          error,
+          rendition,
+          frames,
+          frameTime,
+          frameWidth,
+          currentTime: video.currentTime,
+          agent: navigator.userAgent,
+          frameCallback: typeof video.requestVideoFrameCallback === "function",
+        };
+      },
+      destroy() {
+        controller.destroy();
+        return (
+          !video.hasAttribute("src") &&
+          controller.getState().status === "destroyed"
+        );
+      },
+    };
+    play.addEventListener("click", () => void controller.controls.play());
+    next.addEventListener("click", () => {
+      rendition = "high";
+      attach();
+      void controller.controls.play();
+    });
+    attach();
+    play.disabled = false;
+    next.disabled = false;
+  </script>
+</html>

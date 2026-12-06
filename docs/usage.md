@@ -246,7 +246,33 @@ export function attachProtectedStream(
 
 For a renewed signed manifest, return `{ src: renewedUrl }`; its origin must remain allowed. Return `null` for permanent denial. Include `403` in `refreshStatusCodes` only if your server uses it for expiry. Never call `retry()` automatically on every error event: that resets the budget and can create an application-level loop.
 
-React and Next.js client components can pass the same request object to `useHlsPlayer`. Keep callback identities stable. Obtain credentials from an authenticated application endpoint; never embed signing keys in browser code. Native HLS still requires application-driven signed-source replacement.
+In React or a Next.js client component, callback identity is part of the request configuration. Changing either callback can reattach the stream. Keep both callbacks stable by depending on stable functions from your authentication module and reading the current token for each request:
+
+```tsx
+const headers = useCallback(
+  async (_url: URL, { signal }: { signal: AbortSignal }) => ({
+    Authorization: "Bearer " + (await getAccessToken(signal)),
+  }),
+  [getAccessToken],
+);
+const refreshAuthentication = useCallback(
+  async ({ signal }: { signal: AbortSignal }) => {
+    await refreshAccessToken(signal);
+  },
+  [refreshAccessToken],
+);
+const player = useHlsPlayer({
+  src,
+  request: {
+    allowedOrigins: ["https://media.example.com"],
+    credentials: "omit",
+    headers,
+    refreshAuthentication,
+  },
+});
+```
+
+Ordinary renders may recreate the outer request object while playback continues if its callbacks and policy are unchanged. Treat a different origin policy or authentication provider as an intentional session change. Obtain credentials from an authenticated application endpoint; never embed signing keys in browser code. Native HLS still requires application-driven signed-source replacement.
 
 ## Prefer lower data use
 

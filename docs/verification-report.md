@@ -2,6 +2,19 @@
 
 This report records the optional integration and LL-HLS checks, verification for versions 2.1.1 and 2.1.0, and the original upgrade evidence. The qualification runbook defines the current release checks. [Qualification runbook](qualification.md)
 
+## Apple playback and authenticated React rerender checks
+
+On December 6, 2026, the `qa/apple-playback` candidate at `b95b3e2` was tested with two local H.264/AAC VOD fixtures. The results below are specific to those fixtures and are not general device, codec, or live-stream qualification.
+
+| Target                                     | Result                     | What was verified                                                                                                                                                                                                                          |
+| ------------------------------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| macOS Safari, GitHub Actions               | Passed                     | Forced native HLS and automatic engine selection each presented frames from both sources on the same video element, advanced playback and passed teardown. Automatic mode selected hls.js.                                                 |
+| Physical iPhone Safari, manual LAN preview | Passed (maintainer report) | Both test videos played in the requested Native and Auto smoke flow. The iPhone model and iOS version were not recorded.                                                                                                                   |
+| iPhone simulator, GitHub Actions           | Not qualified              | The simulator booted, but the job timed out before receiving playback evidence. Earlier Appium and SafariDriver attempts also timed out starting a mobile Safari session. This is not a confirmed playback failure on the physical iPhone. |
+| Authenticated React rerenders, Windows     | Passed                     | Chrome and Firefox kept the authenticated stream attached and advancing through five unrelated input changes without requesting the manifest again.                                                                                        |
+
+[GitHub Actions run and artifacts](https://github.com/klevert-ope/Usehlsvideoplayer/actions/runs/47624188182) · [Authentication example](usage.md#renew-application-owned-credentials). The manual smoke test did not qualify AirPlay, long-running playback, or native decoder resource use.
+
 ## Optional integration checks
 
 Local checks ran on Windows and Node 26.12.1 using a working tree based on `6127b76`. All 48 Node tests passed, including the OpenTelemetry recipe test. Type checking, lint, formatting and the packed package checks passed. The AirPlay recipe, telemetry recipe and playlist example also type-checked in an isolated consumer of the tarball with React 19.3.1 and OpenTelemetry API 1.10.0.

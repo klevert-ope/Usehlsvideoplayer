@@ -85,5 +85,47 @@
     attach();
     play.disabled = false;
     next.disabled = false;
+
+    const simRun = new URLSearchParams(location.search).get("simRun");
+    if (simRun) {
+      const report = { revision, mode, agent: navigator.userAgent };
+      const playUntilFrames = async (width) => {
+        if (!(await controller.controls.play()))
+          throw new Error("Safari did not allow muted playback");
+        const expires = performance.now() + 12_000;
+        while (performance.now() < expires) {
+          const sample = window.applePlayback.sample();
+          if (sample.status === "error")
+            throw new Error(JSON.stringify(sample.error));
+          if (
+            sample.status === "playing" &&
+            sample.frameWidth === width &&
+            sample.frames > 3 &&
+            sample.frameTime > 0.5 &&
+            sample.currentTime > 0.5
+          )
+            return sample;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+        throw new Error(
+          "No advancing presented frames: " +
+            JSON.stringify(window.applePlayback.sample()),
+        );
+      };
+      try {
+        report.first = await playUntilFrames(320);
+        rendition = "high";
+        attach();
+        report.second = await playUntilFrames(640);
+        label.textContent = mode + " / both sources presented frames";
+        report.teardown = window.applePlayback.destroy();
+      } catch (error) {
+        report.error = error.message;
+      }
+      await fetch("/apple-sim-report?id=" + encodeURIComponent(simRun), {
+        method: "POST",
+        body: JSON.stringify(report),
+      });
+    }
   </script>
 </html>

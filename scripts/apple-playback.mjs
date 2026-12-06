@@ -3,11 +3,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
 const { APPLE_TARGET: target, GITHUB_SHA: revision } = process.env;
-assert.ok(["macos", "ios"].includes(target) && revision);
+assert.ok(target === "macos" && revision);
 const directory = "test-results/apple-playback";
 mkdirSync(directory, { recursive: true });
 const report = { target, revision, checks: [] };
-const ios = target === "ios";
 
 async function driver(path, method = "GET", body) {
   const response = await fetch(`http://127.0.0.1:4444${path}`, {
@@ -63,16 +62,7 @@ try {
       .then(async (response) => (await response.text()) === revision)
       .catch(() => false),
   );
-  const capabilities = ios
-    ? {
-        browserName: "Safari",
-        platformName: "iOS",
-        "safari:useSimulator": true,
-        "safari:deviceUDID": process.env.SIMULATOR_UDID,
-      }
-    : { browserName: "safari" };
-  if (ios)
-    assert.ok(capabilities["safari:deviceUDID"], "Missing simulator UDID");
+  const capabilities = { browserName: "safari" };
   const launched = await driver("/session", "POST", {
     capabilities: { alwaysMatch: capabilities },
   });

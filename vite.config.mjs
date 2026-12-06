@@ -9,6 +9,47 @@ export default defineConfig({
     {
       name: "local-live-fixture",
       configureServer(server) {
+        if (process.env.APPLE_TARGET === "ios") {
+          const reports = new Map();
+          server.middlewares.use(
+            "/apple-sim-report",
+            async (request, response) => {
+              const id = new URL(
+                request.url,
+                "http://localhost",
+              ).searchParams.get("id");
+              if (!id || !/^[a-f0-9-]{36}$/.test(id))
+                return response.writeHead(400).end();
+              if (request.method === "GET") {
+                const report = reports.get(id);
+                if (!report) return response.writeHead(404).end();
+                return response
+                  .writeHead(200, {
+                    "Content-Type": "application/json",
+                    "Cache-Control": "no-store",
+                  })
+                  .end(report);
+              }
+              if (request.method !== "POST" || reports.size >= 8)
+                return response.writeHead(405).end();
+              let body = "";
+              try {
+                for await (const chunk of request) {
+                  body += chunk;
+                  if (body.length > 16_384) {
+                    response.writeHead(413).end();
+                    return;
+                  }
+                }
+                JSON.parse(body);
+                reports.set(id, body);
+                response.writeHead(204).end();
+              } catch {
+                response.writeHead(400).end();
+              }
+            },
+          );
+        }
         server.middlewares.use(
           "/auth-fixture/manifest.m3u8",
           (request, response) => {

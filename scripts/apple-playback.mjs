@@ -8,10 +8,9 @@ const directory = "test-results/apple-playback";
 mkdirSync(directory, { recursive: true });
 const report = { target, revision, checks: [] };
 const ios = target === "ios";
-const port = ios ? 4723 : 4444;
 
 async function driver(path, method = "GET", body) {
-  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+  const response = await fetch(`http://127.0.0.1:4444${path}`, {
     method,
     headers: { "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -68,12 +67,12 @@ try {
     ? {
         browserName: "Safari",
         platformName: "iOS",
-        "appium:automationName": "XCUITest",
-        "appium:udid": process.env.SIMULATOR_UDID,
-        "appium:safariInitialUrl": "",
+        "safari:useSimulator": true,
+        "safari:deviceUDID": process.env.SIMULATOR_UDID,
       }
     : { browserName: "safari" };
-  if (ios) assert.ok(capabilities["appium:udid"], "Missing simulator UDID");
+  if (ios)
+    assert.ok(capabilities["safari:deviceUDID"], "Missing simulator UDID");
   const launched = await driver("/session", "POST", {
     capabilities: { alwaysMatch: capabilities },
   });

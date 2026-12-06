@@ -33,6 +33,11 @@ jobs:
           mkdir -p test-results/apple-playback
           command -v ffmpeg >/dev/null || brew install ffmpeg
           npm run fixtures
+      - name: Start iPhone fixture server before simulator boot
+        if: matrix.target == 'ios'
+        run: |
+          node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4175 --strictPort > test-results/apple-playback/vite.log 2>&1 &
+          curl --fail --silent --show-error --connect-timeout 2 --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:4175/fixture-revision
       - name: Boot iPhone simulator
         if: matrix.target == 'ios'
         run: |
@@ -65,8 +70,6 @@ jobs:
         timeout-minutes: 4
         run: |
           sw_vers >> test-results/apple-playback/environment.txt
-          node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4175 --strictPort > test-results/apple-playback/vite.log 2>&1 &
-          curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:4175/fixture-revision
           node scripts/ios-simulator-playback.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

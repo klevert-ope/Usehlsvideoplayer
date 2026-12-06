@@ -15,7 +15,7 @@ Use the result of `controls.play()` before updating a custom play button. A brow
 
 On the hls.js path, the custom subtitle selector lists subtitle renditions declared in the HLS manifest. For in-band captions and application-owned `<track>` elements exposed by the browser, use native video controls or the video's `textTracks` list. On the native HLS path, the library reads subtitle and caption tracks directly from that list.
 
-Automatic quality preferences, authentication renewal, and recovery deadlines require [2.1.0 or later](../CHANGELOG.md#210). Startup and stall deadlines also apply to native playback when enabled. Native recovery reconstructs the source. Automated adapter tests exercise native source assignment, error reporting and cleanup. Actual Safari and iOS decoding is unverified.
+Automatic quality preferences, authentication renewal, and recovery deadlines require [2.1.0 or later](../CHANGELOG.md#210). Startup and stall deadlines also apply to native playback when enabled. Native recovery reconstructs the source. Automated adapter tests exercise native source assignment, error reporting and cleanup. The VOD smoke test passed in desktop Safari and on one physical iPhone. The hosted iPhone simulator did not report a playback result. See the [Apple playback results](verification-report.md#apple-playback-and-authenticated-react-rerender-checks).
 
 The AirPlay recipe selects native HLS in Safari. It uses a public HTTPS stream that the receiver can reach. Playback on a physical AirPlay receiver is pending. [AirPlay recipe](usage.md#use-airplay-from-safari) · [Device check](qualification.md#airplay-device-check)
 

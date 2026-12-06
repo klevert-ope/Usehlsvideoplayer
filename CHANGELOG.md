@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.1
+
+- Added a browser test that checks that an authenticated stream keeps playing through unrelated React rerenders without requesting the manifest again.
+- Added a desktop Safari job that checks frame presentation and source switching in native and automatic modes.
+- Recorded a successful manual VOD test on a physical iPhone. The hosted simulator check remains experimental.
+- Updated the React quick start, authentication example, and Safari qualification instructions. The playback API is unchanged.
+
+[Playback verification](docs/verification-report.md#apple-playback-and-authenticated-react-rerender-checks)
+
 ## 2.2.0
 
 - Added desktop browser tests for Low-Latency HLS (LL-HLS) delta updates, full-playlist fallback when history is missing, and a rendition-report switch that presents 360p frames. [Verification results](docs/verification-report.md#ll-hls-delta-and-rendition-report-checks)

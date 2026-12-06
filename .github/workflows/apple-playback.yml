@@ -2,8 +2,13 @@ name: Apple HLS playback
 
 on:
   workflow_dispatch:
+    inputs:
+      ios_simulator:
+        description: Run the experimental iPhone simulator check
+        type: boolean
+        default: false
   push:
-    branches: [qa/apple-playback]
+    branches: [master, qa/apple-playback]
 
 permissions:
   contents: read
@@ -16,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [macos, ios]
+        target: ${{ fromJSON(inputs.ios_simulator && '["macos","ios"]' || '["macos"]') }}
     env:
       APPLE_TARGET: ${{ matrix.target }}
     steps:

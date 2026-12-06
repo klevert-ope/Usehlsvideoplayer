@@ -1,6 +1,6 @@
 # Engineering roadmap
 
-Version 2.1.0 added recovery, authentication, quality and metrics options. Version 2.1.1 fixed recovery and source lifecycle issues. The unreleased changes add LL-HLS browser coverage, a VOD playlist example and integration recipes. [Changelog](../CHANGELOG.md#unreleased) · [Verification report](verification-report.md)
+Version 2.2.0 added Low-Latency HLS (LL-HLS) tests and a VOD playlist example. Version 2.2.1 records desktop Safari and physical iPhone playback checks. See the [changelog](../CHANGELOG.md) and [verification report](verification-report.md).
 
 ## Completed milestones
 
@@ -22,7 +22,7 @@ See the [API reference](api.md), [security policy](../SECURITY.md) and [LL-HLS v
 | Deployment-specific LL-HLS      | Test a representative stream from the intended encoder and CDN. Check partial segments, blocking reloads and the playlist features the deployment uses. | Origin and browser conditions, playlist requests and playback results. Measure glass-to-glass latency if the deployment has a latency target. |
 | Long-running encrypted playback | When a deployment rotates AES-128 key URLs, measure a continuous session at its expected rotation rate and duration.                                    | Playback continuity and resource trends across key rotation and teardown.                                                                     |
 
-The current release procedure records physical Android results separately. Safari and iOS decoding, native decoder resource use and multi-hour stability remain unverified by the current suite. The earlier Safari and fixed-duration soak release gates are retired. [Qualification and release runbook](qualification.md) · [Historical verification](verification-report.md#performance-and-resource-evidence)
+The current release procedure records physical Android results separately. The Safari VOD smoke tests do not cover native decoder resource use or multi-hour stability. Automated iPhone simulator playback remains unverified. The earlier Safari and fixed-duration soak release gates are retired. [Qualification and release runbook](qualification.md) · [Historical verification](verification-report.md#performance-and-resource-evidence)
 
 ## Optional integrations and deferred features
 

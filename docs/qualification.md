@@ -11,7 +11,7 @@ Install the lockfile with `npm ci --ignore-scripts`. CI runs on pushes to `maste
 
 The CI audit blocks moderate or higher findings and checks registry signatures on Node 24. `npm run audit:ci` reports the temporary exception for `picomatch` 4.0.7 and accepts only the named advisory on development-only lockfile entries. The runtime audit has no exceptions. Remove the exception when the lockfile can use a patched version. [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf)
 
-Safari and iOS decoding, multi-hour memory growth and native decoder resource use are outside this suite. See the [compatibility guide](compatibility.md).
+The desktop browser suite does not cover Safari, multi-hour memory growth, or native decoder resource use. The separate Safari workflow and physical iPhone smoke test cover basic VOD playback. See the [compatibility guide](compatibility.md).
 
 ## Low-Latency HLS
 
@@ -36,11 +36,13 @@ node --test test/telemetry-recipe.test.mjs
 
 The playlist checks use presented video frames, keyboard focus, caption cues and the restored playback time. They also check playback when browser storage is denied. The telemetry test checks that repeat snapshots produce one measurement per source, that only the selected fields reach the meter and that teardown removes both subscriptions. [Local verification results](verification-report.md#optional-integration-checks)
 
-## Safari playback on GitHub Actions
+## Check Safari playback
 
-The **Apple HLS playback** workflow runs desktop Safari and Safari in an Xcode iPhone simulator on separate macOS jobs. Dispatch it from Actions once it is on the default branch, or push a candidate to the dedicated `qa/apple-playback` branch. Each job tries native HLS and automatic engine selection, switching between two H.264/AAC VOD sources on one video element. A pass requires advancing playback and presented frames at the expected size for each source, plus teardown. The jobs upload screenshots, environment details, playback diagnostics and driver logs.
+1. In GitHub Actions, open **Apple HLS playback** and select **Run workflow**. The desktop job runs Safari with forced native HLS and automatic engine selection.
+2. Open the job artifact. Check that the two H.264 and AAC clips presented frames at the expected sizes, that playback advanced, and that teardown passed.
+3. For an experimental iPhone simulator attempt, select **Run the experimental iPhone simulator check** when you dispatch the workflow. Record the result separately. Hosted simulator timeouts do not qualify playback.
 
-This is browser and simulator evidence, not physical iPhone or AirPlay qualification. Record the two job outcomes separately.
+For a physical iPhone check, open the test page in Safari from a trusted local preview. Select **Play fixture**, then **Switch and play**. Repeat in automatic mode. Record the device, iOS version, tested revision, and any visible or audible interruption. See the [desktop and physical iPhone results](verification-report.md#apple-playback-and-authenticated-react-rerender-checks).
 
 ## AirPlay device check
 
@@ -52,14 +54,16 @@ Register the `hls-device-android` runner with a physical Android device, Chrome,
 
 Dispatch **Android playback qualification** on `master`. Record the run and the revision in its `device-android` artefact alongside the desktop results. Record the check as unrun when a physical device or its runner is unavailable.
 
-## Build a candidate in GitHub Actions
+## Build a release candidate
 
-Dispatch **Validate and package** for the release branch with `gh workflow run ci.yml --ref master`. After the package and desktop browser jobs pass, download the tarball and runtime software bill of materials from the `npm-candidate` artefact. Use the local maintainer procedure for npm publication.
+1. Run `gh workflow run ci.yml --ref <release-branch>`. Replace `<release-branch>` with the branch that contains the version bump and changelog.
+2. Wait for the package and browser jobs to pass. Download the tarball and runtime software bill of materials from the `npm-candidate` artifact.
+3. Match the run's commit to the commit you plan to tag. Record any device checks that did not run.
+4. After the merge, create a GitHub release for the matching tag. Attach the verified tarball and record its integrity from `npm pack --json` or the file's SHA-512 digest. Do not repack between verification and publication.
 
 ## Publish from a maintainer's machine
 
-1. Stage the release changes, including the changelog and matching versions in `package.json` and `package-lock.json`. Run the package checks and record any failed or unrun checks, including physical Android qualification.
-2. Run `git diff --exit-code` to confirm the working files match the staged release, then run `npm pack --json`. Inspect the file list and record the tarball name and integrity. Keep the staged files stable through publication.
-3. Run `npm whoami` to check the active npm account. If the session has expired, run `npm login --auth-type=web`. Publish the verified tarball with `npm publish ./usehlsvideoplayer-X.Y.Z.tgz --ignore-scripts --access public --tag latest`, substituting the release version. Complete npm's browser approval if prompted.
-4. Compare `npm view usehlsvideoplayer@X.Y.Z dist.integrity` with the pack result. Confirm that `npm dist-tag ls usehlsvideoplayer` shows the release as `latest`.
-5. Commit the staged release, create the matching `vX.Y.Z` tag and push both. Verify that the remote branch and tag point to the release commit.
+1. Download the verified tarball from the GitHub release. Confirm that its version matches the release tag.
+2. Run `npm whoami` to check the active account. If the session expired, run `npm login --auth-type=web`.
+3. Run `npm publish ./usehlsvideoplayer-X.Y.Z.tgz --ignore-scripts --access public --tag latest`. Replace `X.Y.Z` with the release version. Complete npm's browser approval if prompted.
+4. Run `npm view usehlsvideoplayer@X.Y.Z dist.integrity` and compare the value to the tarball's integrity. Run `npm dist-tag ls usehlsvideoplayer` and confirm that `latest` points to the release version.
